@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.databricks/
+.env
+*.local.*
+.databrickscfg
+data/
+.claude

@@ -1,0 +1,912 @@
+{
+  "datasets": [
+    {
+      "name": "top_growers_by_sector",
+      "displayName": "Top Growers By Sector",
+      "queryLines": [
+        "WITH cov AS (SELECT fiscal_year, count(*) n FROM gold_company_annual WHERE revenue IS NOT NULL GROUP BY 1),\n",
+        "yr AS (SELECT max(fiscal_year) y FROM cov WHERE n >= 0.8 * (SELECT max(n) FROM cov))\n",
+        "SELECT r.sector, r.growth_rank, r.name, round(r.revenue / 1e9, 2) AS revenue_bn,\n",
+        "       round(100 * r.revenue_yoy, 1) AS revenue_yoy_pct, round(100 * r.growth_percentile) AS growth_pctile, r.fiscal_year\n",
+        "FROM gold_sector_rankings r JOIN yr ON r.fiscal_year = yr.y\n",
+        "WHERE r.growth_rank <= 5\n",
+        "ORDER BY r.sector, r.growth_rank\n"
+      ],
+      "catalog": "workspace",
+      "schema": "edgar"
+    },
+    {
+      "name": "margin_distribution",
+      "displayName": "Margin Distribution",
+      "queryLines": [
+        "WITH cov AS (SELECT fiscal_year, count(*) n FROM gold_company_annual WHERE revenue IS NOT NULL GROUP BY 1),\n",
+        "yr AS (SELECT max(fiscal_year) y FROM cov WHERE n >= 0.8 * (SELECT max(n) FROM cov))\n",
+        "SELECT sector,\n",
+        "       CAST(5 * floor(least(greatest(100 * net_margin, -50), 59.99) / 5) AS INT) AS net_margin_bucket_pct,\n",
+        "       count(*) AS companies\n",
+        "FROM gold_company_annual JOIN yr ON fiscal_year = yr.y\n",
+        "WHERE net_margin IS NOT NULL\n",
+        "GROUP BY ALL\n",
+        "ORDER BY sector, net_margin_bucket_pct\n"
+      ],
+      "catalog": "workspace",
+      "schema": "edgar"
+    },
+    {
+      "name": "filing_activity",
+      "displayName": "Filing Activity",
+      "queryLines": [
+        "SELECT filing_month,\n",
+        "       CASE WHEN form IN ('10-K', '10-Q', '8-K', '4', 'S-8', 'DEF 14A') THEN form\n",
+        "            WHEN form LIKE 'NT %' THEN 'NT (late notice)' ELSE 'Other' END AS form_group,\n",
+        "       sum(n_filings) AS filings, sum(n_late) AS late_filings, count_if(is_late_filer) AS late_company_months\n",
+        "FROM gold_filing_activity\n",
+        "WHERE filing_month >= add_months(date_trunc('MONTH', current_date()), -36)\n",
+        "GROUP BY ALL\n",
+        "ORDER BY filing_month, form_group\n"
+      ],
+      "catalog": "workspace",
+      "schema": "edgar"
+    },
+    {
+      "name": "dq_status",
+      "displayName": "Dq Status",
+      "queryLines": [
+        "WITH latest AS (SELECT run_id FROM dq_results ORDER BY checked_at DESC LIMIT 1)\n",
+        "SELECT d.check, d.`table`, d.severity, d.passed, d.failed_rows, d.checked_at,\n",
+        "       round(100 * avg(CAST(h.passed AS INT)), 1) AS pass_rate_all_runs_pct, count(h.run_id) AS runs\n",
+        "FROM dq_results d\n",
+        "JOIN latest l ON d.run_id = l.run_id\n",
+        "JOIN dq_results h ON h.check = d.check AND h.`table` = d.`table`\n",
+        "GROUP BY d.check, d.`table`, d.severity, d.passed, d.failed_rows, d.checked_at\n",
+        "ORDER BY d.passed, d.severity, d.`table`, d.check\n"
+      ],
+      "catalog": "workspace",
+      "schema": "edgar"
+    },
+    {
+      "name": "company_profile",
+      "displayName": "Company Profile",
+      "queryLines": [
+        "SELECT c.tickers[0] AS ticker, c.name, array_join(c.tickers, ', ') AS tickers, c.sector, c.sic_description, c.state, c.filer_category,\n",
+        "       g.fiscal_year, round(g.revenue / 1e9, 2) AS revenue_bn, round(g.net_income / 1e9, 2) AS net_income_bn,\n",
+        "       round(100 * g.net_margin, 1) AS net_margin_pct, round(100 * g.operating_margin, 1) AS operating_margin_pct,\n",
+        "       round(100 * g.revenue_yoy, 1) AS revenue_yoy_pct, g.eps_diluted,\n",
+        "       r.revenue_rank AS sector_revenue_rank, r.companies_in_sector\n",
+        "FROM dim_company c\n",
+        "JOIN gold_company_annual g ON g.cik = c.cik\n",
+        "LEFT JOIN gold_sector_rankings r ON r.cik = g.cik AND r.fiscal_year = g.fiscal_year\n",
+        "WHERE c.is_current AND size(c.tickers) > 0\n",
+        "ORDER BY c.name, g.fiscal_year\n"
+      ],
+      "catalog": "workspace",
+      "schema": "edgar"
+    }
+  ],
+  "pages": [
+    {
+      "name": "overview",
+      "displayName": "Overview",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "header",
+            "multilineTextboxSpec": {
+              "lines": [
+                "# Company Intelligence Lakehouse\nSEC EDGAR fundamentals and filing activity for the largest US-listed companies \u00b7 medallion on Delta Lake \u00b7 refreshed by job `edgar_lakehouse`"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "dq_checks",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "dq_status",
+                  "fields": [
+                    {
+                      "name": "v",
+                      "expression": "COUNT(`check`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "v",
+                  "displayName": "DQ checks (latest run)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "DQ checks (latest run)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "dq_failed",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "dq_status",
+                  "fields": [
+                    {
+                      "name": "v",
+                      "expression": "COUNT_IF(NOT `passed`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "v",
+                  "displayName": "Checks not passing"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Checks not passing"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "dq_critical",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "dq_status",
+                  "fields": [
+                    {
+                      "name": "v",
+                      "expression": "COUNT_IF(NOT `passed` AND `severity` = 'critical')"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "v",
+                  "displayName": "Critical failures"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Critical failures"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "top_growers",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "top_growers_by_sector",
+                  "fields": [
+                    {
+                      "name": "name",
+                      "expression": "`name`"
+                    },
+                    {
+                      "name": "sector",
+                      "expression": "`sector`"
+                    },
+                    {
+                      "name": "revenue_yoy_pct",
+                      "expression": "SUM(`revenue_yoy_pct`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "revenue_yoy_pct",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Revenue growth YoY (%)"
+                },
+                "y": {
+                  "fieldName": "name",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "x-reversed"
+                    }
+                  },
+                  "displayName": "Company"
+                },
+                "color": {
+                  "fieldName": "sector",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Sector"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Top 5 revenue growers per sector (latest fiscal year)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 6,
+            "height": 10
+          }
+        },
+        {
+          "widget": {
+            "name": "margins",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "margin_distribution",
+                  "fields": [
+                    {
+                      "name": "net_margin_bucket_pct",
+                      "expression": "`net_margin_bucket_pct`"
+                    },
+                    {
+                      "name": "sector",
+                      "expression": "`sector`"
+                    },
+                    {
+                      "name": "companies",
+                      "expression": "SUM(`companies`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "net_margin_bucket_pct",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Net margin bucket (%)"
+                },
+                "y": {
+                  "fieldName": "companies",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Companies"
+                },
+                "color": {
+                  "fieldName": "sector",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Sector"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Net margin distribution by sector (latest fiscal year)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 6,
+            "height": 10
+          }
+        },
+        {
+          "widget": {
+            "name": "filings",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "filing_activity",
+                  "fields": [
+                    {
+                      "name": "filing_month",
+                      "expression": "`filing_month`"
+                    },
+                    {
+                      "name": "form_group",
+                      "expression": "`form_group`"
+                    },
+                    {
+                      "name": "filings",
+                      "expression": "SUM(`filings`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "filing_month",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Month"
+                },
+                "y": {
+                  "fieldName": "filings",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Filings"
+                },
+                "color": {
+                  "fieldName": "form_group",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Form"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Filings per month by form (last 36 months)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 14,
+            "width": 8,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "late",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "filing_activity",
+                  "fields": [
+                    {
+                      "name": "filing_month",
+                      "expression": "`filing_month`"
+                    },
+                    {
+                      "name": "late_filings",
+                      "expression": "SUM(`late_filings`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "filing_month",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Month"
+                },
+                "y": {
+                  "fieldName": "late_filings",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Late filings"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Late filings per month"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 14,
+            "width": 4,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "ticker_filter",
+            "queries": [
+              {
+                "name": "company_profile_ticker",
+                "query": {
+                  "datasetName": "company_profile",
+                  "fields": [
+                    {
+                      "name": "ticker",
+                      "expression": "`ticker`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-single-select",
+              "disallowAll": true,
+              "selection": {
+                "defaultSelection": {
+                  "values": {
+                    "dataType": "STRING",
+                    "values": [
+                      {
+                        "value": "AAPL"
+                      }
+                    ]
+                  }
+                }
+              },
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "ticker",
+                    "queryName": "company_profile_ticker"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Company (ticker)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 22,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "profile_trend",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "company_profile",
+                  "fields": [
+                    {
+                      "name": "fiscal_year",
+                      "expression": "`fiscal_year`"
+                    },
+                    {
+                      "name": "revenue_bn",
+                      "expression": "SUM(`revenue_bn`)"
+                    },
+                    {
+                      "name": "net_income_bn",
+                      "expression": "SUM(`net_income_bn`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "fiscal_year",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Fiscal year"
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "revenue_bn",
+                      "displayName": "Revenue ($bn)"
+                    },
+                    {
+                      "fieldName": "net_income_bn",
+                      "displayName": "Net income ($bn)"
+                    }
+                  ]
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Revenue and net income ($bn)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 24,
+            "width": 6,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "profile_table",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "company_profile",
+                  "fields": [
+                    {
+                      "name": "fiscal_year",
+                      "expression": "`fiscal_year`"
+                    },
+                    {
+                      "name": "name",
+                      "expression": "`name`"
+                    },
+                    {
+                      "name": "sector",
+                      "expression": "`sector`"
+                    },
+                    {
+                      "name": "revenue_bn",
+                      "expression": "`revenue_bn`"
+                    },
+                    {
+                      "name": "net_margin_pct",
+                      "expression": "`net_margin_pct`"
+                    },
+                    {
+                      "name": "operating_margin_pct",
+                      "expression": "`operating_margin_pct`"
+                    },
+                    {
+                      "name": "revenue_yoy_pct",
+                      "expression": "`revenue_yoy_pct`"
+                    },
+                    {
+                      "name": "eps_diluted",
+                      "expression": "`eps_diluted`"
+                    },
+                    {
+                      "name": "sector_revenue_rank",
+                      "expression": "`sector_revenue_rank`"
+                    },
+                    {
+                      "name": "companies_in_sector",
+                      "expression": "`companies_in_sector`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "fiscal_year",
+                    "displayName": "fiscal_year",
+                    "title": "fiscal_year",
+                    "type": "integer",
+                    "displayAs": "integer",
+                    "visible": true,
+                    "order": 0
+                  },
+                  {
+                    "fieldName": "name",
+                    "displayName": "name",
+                    "title": "name",
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 1
+                  },
+                  {
+                    "fieldName": "sector",
+                    "displayName": "sector",
+                    "title": "sector",
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 2
+                  },
+                  {
+                    "fieldName": "revenue_bn",
+                    "displayName": "revenue_bn",
+                    "title": "revenue_bn",
+                    "type": "float",
+                    "displayAs": "float",
+                    "visible": true,
+                    "order": 3
+                  },
+                  {
+                    "fieldName": "net_margin_pct",
+                    "displayName": "net_margin_pct",
+                    "title": "net_margin_pct",
+                    "type": "float",
+                    "displayAs": "float",
+                    "visible": true,
+                    "order": 4
+                  },
+                  {
+                    "fieldName": "operating_margin_pct",
+                    "displayName": "operating_margin_pct",
+                    "title": "operating_margin_pct",
+                    "type": "float",
+                    "displayAs": "float",
+                    "visible": true,
+                    "order": 5
+                  },
+                  {
+                    "fieldName": "revenue_yoy_pct",
+                    "displayName": "revenue_yoy_pct",
+                    "title": "revenue_yoy_pct",
+                    "type": "float",
+                    "displayAs": "float",
+                    "visible": true,
+                    "order": 6
+                  },
+                  {
+                    "fieldName": "eps_diluted",
+                    "displayName": "eps_diluted",
+                    "title": "eps_diluted",
+                    "type": "float",
+                    "displayAs": "float",
+                    "visible": true,
+                    "order": 7
+                  },
+                  {
+                    "fieldName": "sector_revenue_rank",
+                    "displayName": "sector_revenue_rank",
+                    "title": "sector_revenue_rank",
+                    "type": "integer",
+                    "displayAs": "integer",
+                    "visible": true,
+                    "order": 8
+                  },
+                  {
+                    "fieldName": "companies_in_sector",
+                    "displayName": "companies_in_sector",
+                    "title": "companies_in_sector",
+                    "type": "integer",
+                    "displayAs": "integer",
+                    "visible": true,
+                    "order": 9
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Company profile by fiscal year"
+              },
+              "itemsPerPage": 25,
+              "condensed": true,
+              "withRowNumber": false
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 24,
+            "width": 6,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "dq_table",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "dq_status",
+                  "fields": [
+                    {
+                      "name": "check",
+                      "expression": "`check`"
+                    },
+                    {
+                      "name": "table",
+                      "expression": "`table`"
+                    },
+                    {
+                      "name": "severity",
+                      "expression": "`severity`"
+                    },
+                    {
+                      "name": "passed",
+                      "expression": "`passed`"
+                    },
+                    {
+                      "name": "failed_rows",
+                      "expression": "`failed_rows`"
+                    },
+                    {
+                      "name": "pass_rate_all_runs_pct",
+                      "expression": "`pass_rate_all_runs_pct`"
+                    },
+                    {
+                      "name": "runs",
+                      "expression": "`runs`"
+                    },
+                    {
+                      "name": "checked_at",
+                      "expression": "`checked_at`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "check",
+                    "displayName": "check",
+                    "title": "check",
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 0
+                  },
+                  {
+                    "fieldName": "table",
+                    "displayName": "table",
+                    "title": "table",
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 1
+                  },
+                  {
+                    "fieldName": "severity",
+                    "displayName": "severity",
+                    "title": "severity",
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 2
+                  },
+                  {
+                    "fieldName": "passed",
+                    "displayName": "passed",
+                    "title": "passed",
+                    "type": "boolean",
+                    "displayAs": "boolean",
+                    "visible": true,
+                    "order": 3
+                  },
+                  {
+                    "fieldName": "failed_rows",
+                    "displayName": "failed_rows",
+                    "title": "failed_rows",
+                    "type": "integer",
+                    "displayAs": "integer",
+                    "visible": true,
+                    "order": 4
+                  },
+                  {
+                    "fieldName": "pass_rate_all_runs_pct",
+                    "displayName": "pass_rate_all_runs_pct",
+                    "title": "pass_rate_all_runs_pct",
+                    "type": "float",
+                    "displayAs": "float",
+                    "visible": true,
+                    "order": 5
+                  },
+                  {
+                    "fieldName": "runs",
+                    "displayName": "runs",
+                    "title": "runs",
+                    "type": "integer",
+                    "displayAs": "integer",
+                    "visible": true,
+                    "order": 6
+                  },
+                  {
+                    "fieldName": "checked_at",
+                    "displayName": "checked_at",
+                    "title": "checked_at",
+                    "type": "datetime",
+                    "displayAs": "datetime",
+                    "visible": true,
+                    "order": 7
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Data quality: latest run"
+              },
+              "itemsPerPage": 25,
+              "condensed": true,
+              "withRowNumber": false
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 32,
+            "width": 12,
+            "height": 8
+          }
+        }
+      ]
+    }
+  ]
+}

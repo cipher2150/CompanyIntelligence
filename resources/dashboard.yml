@@ -1,0 +1,8 @@
+resources:
+  dashboards:
+    company_intelligence:
+      display_name: Company Intelligence
+      file_path: ../dashboards/company_intelligence.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+      dataset_catalog: ${var.catalog}
+      dataset_schema: ${var.schema}   # dev -> edgar_dev, prod -> edgar

@@ -1,0 +1,39 @@
+bundle:
+  name: company_intelligence_lakehouse
+
+include:
+  - resources/*.yml
+
+sync:
+  exclude:
+    - .venv
+    - .claude
+    - tests
+
+variables:
+  catalog:
+    default: workspace
+  schema:
+    default: edgar
+  n_companies:
+    default: 20
+  warehouse_id:
+    lookup:
+      warehouse: Serverless Starter Warehouse
+
+targets:
+  dev:
+    mode: development     # job name prefixed with [dev <user>]; schedule stays paused
+    default: true
+    variables:
+      schema: edgar_dev
+      n_companies: 20
+  prod:
+    mode: production
+    variables:
+      schema: edgar
+      n_companies: 300
+    run_as:
+      user_name: ${workspace.current_user.userName}
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
